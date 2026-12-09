@@ -4,6 +4,43 @@
   
   
   <entry>
+    <title>OnePlus 8 (SM8250) 多系统适配与 ACK 6.18 内核逆向迁移实践</title>
+    <link href="/2026/11/12/%E5%B5%8C%E5%85%A5%E5%BC%8F/op8-multios-ack618-porting/"/>
+    <url>/2026/11/12/%E5%B5%8C%E5%85%A5%E5%BC%8F/op8-multios-ack618-porting/</url>
+    
+    <content type="html"><![CDATA[<p>在一台高通骁龙 865（SM8250 &#x2F; <strong>OnePlus 8 IN2010 &#x2F; <code>instantnoodle</code><strong>）量产手机上，同时打通 <strong>Android（跨代升级至 ACK 6.18 LTS 内核）</strong>、</strong>原生主线 Linux（Arch Linux ARM）</strong> 以及 <strong>Windows 11 on ARM</strong>，是一次横跨 Bootloader、固件逆向、设备树真值校准、Android 厂商接口兼容与 UEFI 内存映射的完整底层系统工程。</p><p>本文梳理整套多系统架构，以及把 Android 内核从高通下游 4.19 跨代迁移到 <strong>Android Common Kernel 6.18 (<code>android17-6.18-lts</code>)</strong> 的逆向与排障思路。</p><span id="more"></span><h2 id="一、OnePlus-8-多系统整体架构"><a href="#一、OnePlus-8-多系统整体架构" class="headerlink" title="一、OnePlus 8 多系统整体架构"></a>一、OnePlus 8 多系统整体架构</h2><p>为了在不破坏原厂 <code>XBL / ABL</code> 底层初始化和救砖通道的前提下实现多系统并存，整机采用 <strong>统一二级引导 + 各系统完全解耦</strong> 的分层方案：</p><figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><code class="hljs text">Qualcomm XBL → ABL → X-Boot (U-Boot v2026.01, A/B boot.img + AVB footer)<br>                        ├── Android (XeinOS)   ← 独立 FIT，迁移至 ACK 6.18 LTS<br>                        ├── Arch Linux ARM     ← 独立 FIT，主线 Linux 7.2.5 + freedreno + Plasma Mobile<br>                        └── Windows 11 on ARM  ← 链式引导 Project Mu UEFI (stopped-HCE UFS 交接 → 内层 GPT ESP)<br></code></pre></td></tr></table></figure><ul><li><strong>统一引导层（<a href="https://github.com/xjimlinx/X-Boot">X-Boot</a>）</strong>：以纯 C framebuffer 菜单接管启动，支持独立 FIT 镜像校验、持久化引导配置与内嵌救援镜像；</li><li><strong>原生 Linux 线（<a href="https://github.com/xjimlinx/MainlineLinux-OP8">MainlineLinux-OP8</a>）</strong>：脱离 Android 用户态，真机跑通 Linux 7.2.5 + IN2010 专用 DTB + Arch Linux ARM + Plasma Mobile + freedreno GPU + A 槽持久启动；</li><li><strong>Windows on ARM 线</strong>：基于 Project Mu（Mu-Silicium），从原厂 <code>xbl.img</code> 抽取 <code>uefiplat.cfg</code> 重写 <code>MemoryMapLib.c</code>（修正 <code>HYP</code> 与 <code>IPC SHM</code> 重叠、按 IN2010 真值对齐 <code>TZApps</code> &#x2F; <code>PIL</code> &#x2F; <code>DXE Heap</code> &#x2F; <code>ramoops</code>），经由 X-Boot 移交 <code>stopped-HCE</code> UFS 平台租约后，完成原生 Windows 11 ARM64 的安装启动与外设驱动联调。</li></ul><hr><h2 id="二、Android-内核跨代迁移：从下游-4-19-到-ACK-6-18"><a href="#二、Android-内核跨代迁移：从下游-4-19-到-ACK-6-18" class="headerlink" title="二、Android 内核跨代迁移：从下游 4.19 到 ACK 6.18"></a>二、Android 内核跨代迁移：从下游 4.19 到 ACK 6.18</h2><h3 id="1-为什么从主线-6-18-切换到-android17-6-18-lts（ACK-6-18）？"><a href="#1-为什么从主线-6-18-切换到-android17-6-18-lts（ACK-6-18）？" class="headerlink" title="1. 为什么从主线 6.18 切换到 android17-6.18-lts（ACK 6.18）？"></a>1. 为什么从主线 6.18 切换到 <code>android17-6.18-lts</code>（ACK 6.18）？</h3><p>最初尝试直接使用上游主线 Linux 6.18 LTS，但对照手机原厂 4.19 running config 做全量符号审计后发现：<strong>主线 6.18 相对 4.19 缺失了 483 个 Android 与厂商符号</strong>，涵盖整层核心机制：</p><ul><li><code>CONFIG_ANDROID</code> &#x2F; <code>CONFIG_ANDROID_VENDOR_HOOKS</code></li><li><code>ION</code> &#x2F; <code>ASHMEM</code> &#x2F; <code>MEMFD_ASHMEM_SHIM</code></li><li><code>QSEECom</code> &#x2F; <code>SMCINVOKE</code> &#x2F; <code>QTEE_SHM_BRIDGE</code></li><li><code>QCOM_KGSL</code>、<code>OPLUS_*</code>、<code>TOUCHPANEL_OPLUS</code> 等</li></ul><p>仅仅把主线内核点亮进 Linux shell，Android 用户态（HAL &#x2F; SurfaceFlinger &#x2F; 基带 &#x2F; TEE）依然完全接不上。因此将基线切换为 <strong><code>android17-6.18-lts</code>（ACK 6.18）</strong>：同时具备 <strong>6.18 LTS 长期维护周期</strong> 与 <strong>Android 17 原生内核血统</strong>（自带 Binder、vendor hooks、dma-buf heaps、ashmem shim 与 QSEECom 管线）。</p><h3 id="2-原厂固件与-DTB-逆向校准（拒绝盲套-8-Pro-8T）"><a href="#2-原厂固件与-DTB-逆向校准（拒绝盲套-8-Pro-8T）" class="headerlink" title="2. 原厂固件与 DTB 逆向校准（拒绝盲套 8 Pro &#x2F; 8T）"></a>2. 原厂固件与 DTB 逆向校准（拒绝盲套 8 Pro &#x2F; 8T）</h3><p>高通同平台机型（OnePlus 8 Pro <code>instantnoodlep</code>、8T <code>kebab</code>）虽然共享 SM8250，但不能直接照搬到 IN2010。迁移过程中坚持<strong>以本机原厂 F74 固件与 <code>dtbo.img</code> 为真值基准</strong>：</p><ul><li><strong>保留内存全量核对</strong>：将 <code>reserved-memory</code> 与原厂 F74 DTB 逐地址核对，17 处保留区完全对齐（包括 <code>ramoops</code> <code>0xB0000000 / 4 MiB</code>），避免固件&#x2F;基带与内核内存踩踏；</li><li><strong>逆向纠正硬件型号误差</strong>：解包分析原厂 <code>dtbo.img</code>（<code>ov00</code> 覆盖层）后，纠正了早期社区设备树中误判的电源管理芯片：<ul><li>实际电量计为 TI **<code>bq28z610</code>**（<code>qcom,batt_bq28z610</code>），由 <code>batt-id</code> 在运行时选择双电芯 profile（3600 mAh @ 107 kΩ &#x2F; 3450 mAh @ 60 kΩ，充电上限 4.35 V），而非误猜的 <code>bq27411</code>；</li><li>实际快充 IC 为 <code>oplus,rk826-fastcg</code>，而非 4.19 源码默认配置中的 <code>stm8s</code>。</li></ul></li></ul><h3 id="3-厂商二进制接口（Vendor-SO）兼容矩阵"><a href="#3-厂商二进制接口（Vendor-SO）兼容矩阵" class="headerlink" title="3. 厂商二进制接口（Vendor SO）兼容矩阵"></a>3. 厂商二进制接口（Vendor SO）兼容矩阵</h3><p>对于已有 vendor 用户态依赖的旧版内核接口，先逐项清点再决定策略（不盲目假设 UAPI 头文件编码等同于厂商 SO 实发 ioctl）：</p><ul><li><strong>开放驱动替代</strong>：6.18 已移除 <code>KGSL</code>，图形栈转向开放的 **<code>msm DRM + Mesa</code>**；</li><li><strong>最小兼容层（Shim）</strong>：为已移除的 <code>ION</code> 与仅保留内核内部 API 的 <code>QSEECom</code> 编写兼容 shim；</li><li><strong>原生复用</strong>：<code>Binder</code>、<code>wake_lock</code>、<code>RTC</code>、<code>sync_file</code>、<code>dma-heap</code> 直接走 ACK 6.18 原生实现。</li></ul><h3 id="4-无串口实机取证与阶段成果"><a href="#4-无串口实机取证与阶段成果" class="headerlink" title="4. 无串口实机取证与阶段成果"></a>4. 无串口实机取证与阶段成果</h3><p>在缺乏物理硬件串口的量产机上，利用 <strong><code>ramoops</code> + <code>qcom,force-warm-reboot</code></strong> 构建可复现的崩溃取证闭环，逐个补齐 <code>gki_defconfig</code> 缺失的 8 项板级配置：</p><ul><li><code>ACK 6.18</code> 已在 OnePlus 8 IN2010 真机完成 <strong>Android 启动、UFS&#x2F;ext4 挂载、SIM 注册与移动数据访问</strong>；</li><li>针对真机暴露的 CPU 物理页 <code>0xa1e00000</code> 硬锁死问题（P0），在内核与 UEFI 侧同步保留了 4 KiB 隔离区并持续保存复现检查点，确保多系统共用同一份严谨的内存安全边界。</li></ul><hr><h2 id="相关开源仓库"><a href="#相关开源仓库" class="headerlink" title="相关开源仓库"></a>相关开源仓库</h2><ul><li>二级多系统引导器：**<a href="https://github.com/xjimlinx/X-Boot">xjimlinx&#x2F;X-Boot</a>**</li><li>主线 Linux &#x2F; Arch ARM 移植：**<a href="https://github.com/xjimlinx/MainlineLinux-OP8">xjimlinx&#x2F;MainlineLinux-OP8</a>**</li></ul>]]></content>
+    
+    
+    <categories>
+      
+      <category>嵌入式</category>
+      
+      <category>Linux内核</category>
+      
+    </categories>
+    
+    
+    <tags>
+      
+      <tag>OnePlus 8</tag>
+      
+      <tag>SM8250</tag>
+      
+      <tag>ACK 6.18</tag>
+      
+      <tag>Mainline Linux</tag>
+      
+      <tag>Windows on ARM</tag>
+      
+      <tag>Reverse Engineering</tag>
+      
+    </tags>
+    
+  </entry>
+  
+  
+  
+  <entry>
     <title>X-Boot：在 OnePlus 8 (SM8250) 上构建基于 U-Boot 的多系统二级引导器</title>
     <link href="/2026/11/08/%E5%B5%8C%E5%85%A5%E5%BC%8F/x-boot-op8-multios/"/>
     <url>/2026/11/08/%E5%B5%8C%E5%85%A5%E5%BC%8F/x-boot-op8-multios/</url>
@@ -22,11 +59,11 @@
     
     <tags>
       
-      <tag>U-Boot</tag>
-      
       <tag>OnePlus 8</tag>
       
       <tag>SM8250</tag>
+      
+      <tag>U-Boot</tag>
       
       <tag>Bootloader</tag>
       
