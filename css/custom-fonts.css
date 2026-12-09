@@ -1,0 +1,23 @@
+@import url("https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.7.0/lxgwwenkaiscreen.css");
+@import url("https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.1.1/400.css");
+@import url("https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.1.1/600.css");
+
+html,
+body,
+.markdown-body,
+.navbar,
+#subtitle {
+  font-family: 'LXGW WenKai Screen', 'LXGW WenKai', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+}
+
+code,
+pre,
+kbd,
+samp,
+.markdown-body code,
+.markdown-body pre,
+.highlight pre,
+.code-widget {
+  font-family: 'JetBrainsMono Nerd Font', 'JetBrains Mono', 'FiraCode Nerd Font', 'Maple Mono NF CN', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  font-variant-ligatures: contextual;
+}
